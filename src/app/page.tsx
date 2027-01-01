@@ -132,6 +132,7 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [activeDocToolId, setActiveDocToolId] = useState<number | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
 
   // Агенты
   const [agentsOpen, setAgentsOpen] = useState(false);
@@ -177,7 +178,6 @@ export default function Home() {
     }
   }, []);
 
-  // Загрузка сохранённого состояния из localStorage
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -203,13 +203,10 @@ export default function Home() {
         const savedTheme = localStorage.getItem("stroikomplekt-theme");
         if (savedTheme === "light") setIsLightTheme(true);
       }
-    } catch {
-      // игнорируем битый localStorage
-    }
+    } catch {}
     setHydrated(true);
   }, []);
 
-  // Сохранение состояния в localStorage
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -412,7 +409,6 @@ export default function Home() {
   };
 
   const handleNewChat = () => {
-    // Если уже есть пустой чат — остаёмся в нём, не создаём дубликат
     const existingEmpty = chats.find(isEmptyChat);
     if (existingEmpty) {
       setActiveChatId(existingEmpty.id);
@@ -443,6 +439,72 @@ export default function Home() {
     setTimeout(() => {
       document.getElementById("composer-textarea")?.focus();
     }, 50);
+  };
+
+  const handleDeleteChat = (chatId: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isTyping && activeChatId === chatId) {
+      handleStop();
+    }
+    setChats((prev) => {
+      const remaining = prev.filter((c) => c.id !== chatId);
+      if (remaining.length === 0) {
+        const freshId = Date.now();
+        const freshChat: ChatThread = {
+          id: freshId,
+          title: "Новый чат",
+          date: new Date().toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" }),
+          messages: [
+            {
+              id: msgIdCounter.current++,
+              role: "ai",
+              text: "Привет, Андрей! Я готов работать. Задай любой вопрос или опиши задачу.",
+            },
+          ],
+        };
+        setActiveChatId(freshId);
+        return [freshChat];
+      }
+      if (activeChatId === chatId) {
+        setActiveChatId(remaining[0].id);
+      }
+      return remaining;
+    });
+  };
+
+  const handleCopyMessage = (msgId: number, text: string) => {
+    navigator.clipboard.writeText(text).catch(() => {});
+    setCopiedMsgId(msgId);
+    setTimeout(() => {
+      setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 1500);
+  };
+
+  const handleDeleteMessage = (msgId: number) => {
+    const chatId = activeChatId;
+    const msg = activeChat.messages.find((m) => m.id === msgId);
+    if (isTyping && msg?.role === "ai" && msgId === lastAiMsgId) {
+      handleStop();
+    }
+    setChats((prev) =>
+      prev.map((chat) => {
+        if (chat.id !== chatId) return chat;
+        const filtered = chat.messages.filter((m) => m.id !== msgId);
+        return {
+          ...chat,
+          messages:
+            filtered.length > 0
+              ? filtered
+              : [
+                  {
+                    id: msgIdCounter.current++,
+                    role: "ai",
+                    text: "Сообщение удалено.",
+                  },
+                ],
+        };
+      })
+    );
   };
 
   const handleDocToolClick = (toolId: number, prompt: string) => {
@@ -514,6 +576,16 @@ export default function Home() {
                 >
                   <span className="history-title">{item.title}</span>
                   <span className="history-date">{item.date}</span>
+                  <button
+                    className="chat-delete-btn"
+                    onClick={(e) => handleDeleteChat(item.id, e)}
+                    title="Удалить чат"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <polyline points="3 6 5 6 21 6" />
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                    </svg>
+                  </button>
                 </li>
               ))
             )}
@@ -622,21 +694,54 @@ export default function Home() {
 
         <section className="messages-area">
           {activeChat.messages.map((msg) => (
-            <div key={msg.id} className={`msg-bubble ${msg.role}`}>
-              {msg.role === "ai" ? (
-                <>
-                  {msg.text ? (
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
-                  ) : isTyping && msg.id === lastAiMsgId ? (
-                    "Думает..."
-                  ) : null}
-                  {isTyping && msg.id === lastAiMsgId && msg.text && (
-                    <span className="typing-cursor" />
+            <div key={msg.id} className={`msg-row ${msg.role}`}>
+              <div className={`msg-bubble ${msg.role}`}>
+                {msg.role === "ai" ? (
+                  <>
+                    {msg.text ? (
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+                    ) : isTyping && msg.id === lastAiMsgId ? (
+                      "Думает..."
+                    ) : null}
+                    {isTyping && msg.id === lastAiMsgId && msg.text && (
+                      <span className="typing-cursor" />
+                    )}
+                  </>
+                ) : (
+                  msg.text
+                )}
+              </div>
+
+              <div className="msg-actions">
+                <button
+                  className="msg-action-btn"
+                  onClick={() => handleCopyMessage(msg.id, msg.text)}
+                  title="Копировать"
+                >
+                  {copiedMsgId === msg.id ? (
+                    "✓ Скопировано"
+                  ) : (
+                    <>
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                      </svg>
+                      Копировать
+                    </>
                   )}
-                </>
-              ) : (
-                msg.text
-              )}
+                </button>
+                <button
+                  className="msg-action-btn danger"
+                  onClick={() => handleDeleteMessage(msg.id)}
+                  title="Удалить сообщение"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                  </svg>
+                  Удалить
+                </button>
+              </div>
             </div>
           ))}
           <div ref={messagesEndRef} />

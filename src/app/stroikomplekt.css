@@ -800,3 +800,270 @@ html, body {
 @keyframes blink {
   50% { opacity: 0; }
 }
+/* === ФИНАЛЬНЫЕ ПРАВКИ ЛЕВОЙ ПАНЕЛИ, СООБЩЕНИЙ И УДАЛЕНИЯ === */
+.left-sidebar {
+  height: 100vh;
+}
+.left-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+}
+.history-list {
+  flex: 1 1 auto;
+  min-height: 60px;
+  max-height: none;
+  overflow-y: auto;
+  margin-bottom: 12px;
+  padding-right: 2px;
+}
+.docs-section {
+  margin-top: auto;
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+.left-footer {
+  flex-shrink: 0;
+}
+
+/* Кнопка удаления чата при наведении */
+.history-item {
+  position: relative;
+}
+.history-date {
+  transition: opacity 0.15s ease;
+}
+.chat-delete-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.history-item:hover .history-date {
+  opacity: 0;
+}
+.history-item:hover .chat-delete-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.chat-delete-btn:hover {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.15);
+}
+
+/* Сообщения: прозрачный фон без перепадов цвета + защита от выезда за рамки */
+.center-area {
+  min-width: 0;
+  overflow: hidden;
+}
+.messages-area {
+  overflow-x: hidden;
+  min-width: 0;
+}
+.msg-row {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.msg-row.user {
+  align-items: flex-end;
+}
+.msg-row.ai {
+  align-items: flex-start;
+}
+.msg-bubble {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 2px 0 !important;
+  max-width: 100% !important;
+  width: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.msg-bubble.ai {
+  color: var(--msg-ai-text);
+}
+.msg-bubble.user {
+  color: var(--text);
+  font-weight: 500;
+}
+.msg-bubble * {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.msg-bubble pre {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.msg-bubble pre code {
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.msg-bubble table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+/* Кнопки копировать/удалить под сообщением (исчезают через 2 сек после отведения мыши) */
+.msg-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease 2s;
+}
+.msg-row:hover .msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 0.15s ease 0s;
+}
+.msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.msg-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.msg-action-btn.danger:hover {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+/* === РАМКИ СООБЩЕНИЙ, РАЗДЕЛЕНИЕ ПО СТОРОНАМ И ПОДПИСИ === */
+.msg-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.msg-row.user {
+  align-items: flex-end;
+}
+
+.msg-row.ai {
+  align-items: flex-start;
+}
+
+/* Подписи над сообщениями */
+.msg-row::before {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0 6px;
+  letter-spacing: 0.02em;
+}
+.msg-row.user::before {
+  content: "Вы";
+}
+.msg-row.ai::before {
+  content: "Стройкомплект ИИ";
+}
+
+/* Карточка-поле для сообщений */
+.msg-bubble {
+  max-width: 78% !important;
+  width: fit-content;
+  padding: 12px 16px !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12) !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+  line-height: 1.5;
+}
+
+/* Сообщения пользователя (справа) */
+.msg-row.user .msg-bubble,
+.msg-bubble.user {
+  background: #1f2d42 !important;
+  border-color: #334a6b !important;
+  color: #f1f5f9 !important;
+  border-bottom-right-radius: 4px !important;
+  white-space: pre-wrap;
+}
+
+/* Сообщения ИИ (слева) */
+.msg-row.ai .msg-bubble,
+.msg-bubble.ai {
+  background: #14161b !important;
+  border-color: #262a34 !important;
+  color: #e5e7eb !important;
+  border-bottom-left-radius: 4px !important;
+}
+
+/* Светлая тема */
+.app-layout.light-theme .msg-row.user .msg-bubble,
+.app-layout.light-theme .msg-bubble.user {
+  background: #2563eb !important;
+  border-color: #1d4ed8 !important;
+  color: #ffffff !important;
+}
+
+.app-layout.light-theme .msg-row.ai .msg-bubble,
+.app-layout.light-theme .msg-bubble.ai {
+  background: #ffffff !important;
+  border-color: #d8e0ea !important;
+  color: #0f172a !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06) !important;
+}
+
+/* Кнопки копировать/удалить прижимаем к стороне своего сообщения */
+.msg-row.user .msg-actions {
+  justify-content: flex-end;
+  padding-right: 4px;
+}
+.msg-row.ai .msg-actions {
+  justify-content: flex-start;
+  padding-left: 4px;
+}
+
+/* Внутренние отступы для Markdown-элементов */
+.msg-bubble.ai p:first-child { margin-top: 0; }
+.msg-bubble.ai p:last-child { margin-bottom: 0; }
+.msg-bubble.ai pre {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border);
+}
