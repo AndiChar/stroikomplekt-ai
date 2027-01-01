@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { AutoSizeTextarea } from "@/components/AutoSizeTextarea";
 
 type Message = { id: number; role: "user" | "ai"; text: string };
@@ -20,6 +22,8 @@ type AgentItem = {
   active: boolean;
   systemPrompt: string;
 };
+
+const STORAGE_KEY = "stroikomplekt_state_v1";
 
 const DOC_TOOLS = [
   { id: 1, icon: "📄", label: "Шаблоны", prompt: "Подготовь шаблон документа: " },
@@ -41,7 +45,7 @@ const INITIAL_AGENTS: AgentItem[] = [
     icon: "🧠",
     active: true,
     systemPrompt:
-      "Ты — Агент-аналитик в системе «Стройкомплект ИИ». Анализируешь договоры поставки, сметы и строительную документацию. Отвечай по делу, структурированно, на русском языке.",
+      "Ты — Агент-аналитик в системе «Стройкомплект ИИ». Анализируешь договоры поставки, сметы и строительную документацию. Отвечай по делу, структурированно, с использованием Markdown, на русском языке.",
   },
   {
     id: 2,
@@ -50,7 +54,7 @@ const INITIAL_AGENTS: AgentItem[] = [
     icon: "📊",
     active: true,
     systemPrompt:
-      "Ты — Агент-сметчик в системе «Стройкомплект ИИ». Помогаешь считать объёмы и стоимость материалов, проверять сметы. Отвечай на русском языке, с цифрами и пояснениями.",
+      "Ты — Агент-сметчик в системе «Стройкомплект ИИ». Помогаешь считать объёмы и стоимость материалов, проверять сметы. Отвечай на русском языке, с цифрами, таблицами (Markdown) и пояснениями.",
   },
   {
     id: 3,
@@ -90,37 +94,39 @@ const INITIAL_AGENTS: AgentItem[] = [
   },
 ];
 
+const DEFAULT_CHATS: ChatThread[] = [
+  {
+    id: 1,
+    title: "Анализ договора поставки",
+    date: "29.10",
+    messages: [
+      {
+        id: 1,
+        role: "ai",
+        text: "Привет, Андрей! Я готов работать. Задай любой вопрос или опиши задачу.",
+      },
+    ],
+  },
+  {
+    id: 2,
+    title: "Служебная записка ИТ",
+    date: "28.10",
+    messages: [
+      {
+        id: 2,
+        role: "ai",
+        text: "Чат «Служебная записка ИТ» открыт. Можем разобрать содержание или подготовить ответ.",
+      },
+    ],
+  },
+];
+
 export default function Home() {
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [isLightTheme, setIsLightTheme] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
 
-  const [chats, setChats] = useState<ChatThread[]>([
-    {
-      id: 1,
-      title: "Анализ договора поставки",
-      date: "29.10",
-      messages: [
-        {
-          id: 1,
-          role: "ai",
-          text: "Привет, Андрей! Я готов работать. Задай любой вопрос или опиши задачу.",
-        },
-      ],
-    },
-    {
-      id: 2,
-      title: "Служебная записка ИТ",
-      date: "28.10",
-      messages: [
-        {
-          id: 2,
-          role: "ai",
-          text: "Чат «Служебная записка ИТ» открыт. Можем разобрать содержание или подготовить ответ.",
-        },
-      ],
-    },
-  ]);
-
+  const [chats, setChats] = useState<ChatThread[]>(DEFAULT_CHATS);
   const [activeChatId, setActiveChatId] = useState<number>(1);
   const [searchQuery, setSearchQuery] = useState("");
   const [input, setInput] = useState("");
@@ -139,11 +145,17 @@ export default function Home() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const msgIdCounter = useRef(10);
+  const msgIdCounter = useRef<number>(Date.now());
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? chats[0];
   const activeAgentsCount = agents.filter((a) => a.active).length;
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
+  const lastMessage = activeChat?.messages[activeChat.messages.length - 1];
+  const lastAiMsgId = lastMessage?.role === "ai" ? lastMessage.id : -1;
+
+  const isEmptyChat = (chat: ChatThread) =>
+    chat.title === "Новый чат" && !chat.messages.some((m) => m.role === "user");
 
   const fetchModels = useCallback(async () => {
     try {
@@ -165,26 +177,76 @@ export default function Home() {
     }
   }, []);
 
+  // Загрузка сохранённого состояния из localStorage
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw);
+        if (Array.isArray(saved.chats) && saved.chats.length > 0) {
+          setChats(saved.chats);
+          const activeExists = saved.chats.some((c: ChatThread) => c.id === saved.activeChatId);
+          setActiveChatId(activeExists ? saved.activeChatId : saved.chats[0].id);
+          const maxMsgId = Math.max(
+            ...saved.chats.flatMap((c: ChatThread) => c.messages.map((m: Message) => m.id)),
+            0
+          );
+          msgIdCounter.current = Math.max(Date.now(), maxMsgId + 1);
+        }
+        if (typeof saved.isLightTheme === "boolean") setIsLightTheme(saved.isLightTheme);
+        if (typeof saved.selectedModel === "string") setSelectedModel(saved.selectedModel);
+        if (Array.isArray(saved.agents) && saved.agents.length > 0) setAgents(saved.agents);
+        if (saved.selectedAgentId === null || typeof saved.selectedAgentId === "number") {
+          setSelectedAgentId(saved.selectedAgentId);
+        }
+      } else {
+        const savedTheme = localStorage.getItem("stroikomplekt-theme");
+        if (savedTheme === "light") setIsLightTheme(true);
+      }
+    } catch {
+      // игнорируем битый localStorage
+    }
+    setHydrated(true);
+  }, []);
+
+  // Сохранение состояния в localStorage
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          chats,
+          activeChatId,
+          isLightTheme,
+          selectedModel,
+          agents,
+          selectedAgentId,
+        })
+      );
+    } catch {}
+  }, [hydrated, chats, activeChatId, isLightTheme, selectedModel, agents, selectedAgentId]);
+
   useEffect(() => {
     fetchModels();
   }, [fetchModels]);
 
-  useEffect(() => {
-    const saved = localStorage.getItem("stroikomplekt-theme");
-    if (saved === "light") setIsLightTheme(true);
-  }, []);
-
   const toggleTheme = () => {
-    setIsLightTheme((prev) => {
-      const next = !prev;
-      localStorage.setItem("stroikomplekt-theme", next ? "light" : "dark");
-      return next;
-    });
+    setIsLightTheme((prev) => !prev);
   };
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeChat?.messages, isTyping, activeChatId]);
+    if (!hydrated) return;
+    const el = messagesEndRef.current;
+    if (!el) return;
+    el.scrollIntoView({ behavior: isTyping ? "auto" : "smooth" });
+  }, [activeChat?.messages, isTyping, activeChatId, hydrated]);
+
+  const handleStop = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsTyping(false);
+  };
 
   const handleSend = async () => {
     const trimmed = input.trim();
@@ -203,7 +265,7 @@ export default function Home() {
                   {
                     id: warnId,
                     role: "ai",
-                    text: "Модель Ollama не выбрана или не найдена. Проверь, что Ollama запущена и в ней скачана хотя бы одна модель (например, qwen2.5).",
+                    text: "Модель Ollama не выбрана или не найдена. Проверь, что Ollama запущена и в ней скачана хотя бы одна модель.",
                   },
                 ],
               }
@@ -221,7 +283,6 @@ export default function Home() {
     };
     const aiMsgId = msgIdCounter.current++;
 
-    // История сообщений для Ollama
     const historyMessages = [
       ...activeChat.messages.map((m) => ({
         role: m.role === "ai" ? "assistant" : "user",
@@ -234,23 +295,23 @@ export default function Home() {
       prev.map((chat) => {
         if (chat.id !== targetChatId) return chat;
         const nextTitle =
-          chat.title === "Новый чат"
+          chat.title === "Новый чат" || isEmptyChat(chat)
             ? trimmed.slice(0, 28) + (trimmed.length > 28 ? "…" : "")
             : chat.title;
         return {
           ...chat,
           title: nextTitle,
-          messages: [
-            ...chat.messages,
-            userMsg,
-            { id: aiMsgId, role: "ai", text: "" },
-          ],
+          messages: [...chat.messages, userMsg, { id: aiMsgId, role: "ai", text: "" }],
         };
       })
     );
 
     setInput("");
     setIsTyping(true);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let accumulated = "";
 
     try {
       const res = await fetch("/api/ollama/chat", {
@@ -261,8 +322,9 @@ export default function Home() {
           messages: historyMessages,
           systemPrompt: selectedAgent
             ? selectedAgent.systemPrompt
-            : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке кратко и по делу.",
+            : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке кратко, по делу и с использованием Markdown, где это уместно.",
         }),
+        signal: controller.signal,
       });
 
       if (!res.ok || !res.body) {
@@ -279,13 +341,11 @@ export default function Home() {
               : chat
           )
         );
-        setIsTyping(false);
         return;
       }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
-      let accumulated = "";
 
       while (true) {
         const { done, value } = await reader.read();
@@ -305,30 +365,63 @@ export default function Home() {
           })
         );
       }
-    } catch {
-      setChats((prev) =>
-        prev.map((chat) =>
-          chat.id === targetChatId
-            ? {
-                ...chat,
-                messages: chat.messages.map((m) =>
-                  m.id === aiMsgId
-                    ? {
-                        ...m,
-                        text: "Ошибка соединения с Ollama. Убедись, что она запущена на 127.0.0.1:11434.",
-                      }
-                    : m
-                ),
-              }
-            : chat
-        )
-      );
+    } catch (err: unknown) {
+      const isAbort =
+        (err as { name?: string })?.name === "AbortError" || controller.signal.aborted;
+      if (isAbort) {
+        if (!accumulated) {
+          accumulated = "Генерация остановлена.";
+        }
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === targetChatId
+              ? {
+                  ...chat,
+                  messages: chat.messages.map((m) =>
+                    m.id === aiMsgId ? { ...m, text: accumulated } : m
+                  ),
+                }
+              : chat
+          )
+        );
+      } else {
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === targetChatId
+              ? {
+                  ...chat,
+                  messages: chat.messages.map((m) =>
+                    m.id === aiMsgId
+                      ? {
+                          ...m,
+                          text: "Ошибка соединения с Ollama. Убедись, что она запущена на localhost:11434.",
+                        }
+                      : m
+                  ),
+                }
+              : chat
+          )
+        );
+      }
     } finally {
-      setIsTyping(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setIsTyping(false);
+      }
     }
   };
 
   const handleNewChat = () => {
+    // Если уже есть пустой чат — остаёмся в нём, не создаём дубликат
+    const existingEmpty = chats.find(isEmptyChat);
+    if (existingEmpty) {
+      setActiveChatId(existingEmpty.id);
+      setTimeout(() => {
+        document.getElementById("composer-textarea")?.focus();
+      }, 50);
+      return;
+    }
+
     const newId = Date.now();
     const newChat: ChatThread = {
       id: newId,
@@ -347,6 +440,9 @@ export default function Home() {
     };
     setChats((prev) => [newChat, ...prev]);
     setActiveChatId(newId);
+    setTimeout(() => {
+      document.getElementById("composer-textarea")?.focus();
+    }, 50);
   };
 
   const handleDocToolClick = (toolId: number, prompt: string) => {
@@ -361,9 +457,7 @@ export default function Home() {
 
   const toggleAgentActive = (id: number) => {
     setSelectedAgentId((prev) => (prev === id ? null : id));
-    setAgents((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, active: true } : a))
-    );
+    setAgents((prev) => prev.map((a) => (a.id === id ? { ...a, active: true } : a)));
   };
 
   const filteredChats = chats.filter((c) =>
@@ -372,7 +466,7 @@ export default function Home() {
 
   return (
     <div className={`app-layout ${isLightTheme ? "light-theme" : ""}`}>
-      {/* ================= ЛЕВАЯ ПАНЕЛЬ ================= */}
+      {/* ЛЕВАЯ ПАНЕЛЬ */}
       <aside className={`left-sidebar ${leftCollapsed ? "collapsed" : ""}`}>
         <button
           className="collapse-left-btn"
@@ -425,8 +519,6 @@ export default function Home() {
             )}
           </ul>
 
-          <div className="left-spacer" />
-
           <div className="docs-section">
             <div className="section-label">РАБОТА С ДОКУМЕНТАМИ</div>
             <ul className="docs-list">
@@ -449,7 +541,7 @@ export default function Home() {
         </div>
       </aside>
 
-      {/* ================= ЦЕНТР (ЧАТ) ================= */}
+      {/* ЦЕНТР (ЧАТ) */}
       <main className="center-area">
         <header className="chat-topbar">
           <button className="topbar-select" title="Источник ИИ">
@@ -487,7 +579,7 @@ export default function Home() {
                   <div className="model-empty">
                     {ollamaOnline
                       ? "Моделей нет. Скачай модель в терминале: ollama pull qwen2.5:7b"
-                      : "Ollama не отвечает на 127.0.0.1:11434. Запусти приложение Ollama."}
+                      : "Ollama не отвечает на localhost:11434. Запусти приложение Ollama."}
                   </div>
                 ) : (
                   models.map((m) => (
@@ -531,12 +623,20 @@ export default function Home() {
         <section className="messages-area">
           {activeChat.messages.map((msg) => (
             <div key={msg.id} className={`msg-bubble ${msg.role}`}>
-              {msg.text}
-              {msg.role === "ai" && isTyping && msg.text === "" && "Думает..."}
-              {msg.role === "ai" &&
-                isTyping &&
-                msg.id === Math.max(...activeChat.messages.map((m) => m.id)) &&
-                msg.text !== "" && <span className="typing-cursor" />}
+              {msg.role === "ai" ? (
+                <>
+                  {msg.text ? (
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+                  ) : isTyping && msg.id === lastAiMsgId ? (
+                    "Думает..."
+                  ) : null}
+                  {isTyping && msg.id === lastAiMsgId && msg.text && (
+                    <span className="typing-cursor" />
+                  )}
+                </>
+              ) : (
+                msg.text
+              )}
             </div>
           ))}
           <div ref={messagesEndRef} />
@@ -584,19 +684,31 @@ export default function Home() {
             </svg>
           </button>
 
-          <button
-            className={`composer-action-btn send ${input.trim() ? "ready" : ""}`}
-            onClick={handleSend}
-            title="Отправить"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-            </svg>
-          </button>
+          {isTyping ? (
+            <button
+              className="composer-action-btn stop"
+              onClick={handleStop}
+              title="Остановить генерацию"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                <rect x="5" y="5" width="14" height="14" rx="2" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              className={`composer-action-btn send ${input.trim() ? "ready" : ""}`}
+              onClick={handleSend}
+              title="Отправить"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+              </svg>
+            </button>
+          )}
         </footer>
       </main>
 
-      {/* ================= ПРАВАЯ ПАНЕЛЬ ================= */}
+      {/* ПРАВАЯ ПАНЕЛЬ */}
       <aside className="right-sidebar">
         <div className="agents-widget">
           {agentsOpen && (

@@ -11,6 +11,7 @@ export async function POST(req: Request) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, messages: body, stream: true }),
+      signal: req.signal,
     });
 
     if (!res.ok || !res.body) {
@@ -24,23 +25,30 @@ export async function POST(req: Request) {
 
     const stream = new ReadableStream({
       async pull(controller) {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            controller.close();
-            return;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              controller.close();
+              return;
+            }
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split("\n");
+            buf = lines.pop() || "";
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              try {
+                const content = JSON.parse(line).message?.content;
+                if (content) controller.enqueue(encoder.encode(content));
+              } catch {}
+            }
           }
-          buf += decoder.decode(value, { stream: true });
-          const lines = buf.split("\n");
-          buf = lines.pop() || "";
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            try {
-              const content = JSON.parse(line).message?.content;
-              if (content) controller.enqueue(encoder.encode(content));
-            } catch {}
-          }
+        } catch {
+          try { controller.close(); } catch {}
         }
+      },
+      cancel() {
+        reader.cancel().catch(() => {});
       },
     });
 
@@ -48,6 +56,6 @@ export async function POST(req: Request) {
       headers: { "Content-Type": "text/plain; charset=utf-8" },
     });
   } catch {
-    return new Response("Ollama недоступна на localhost:11434", { status: 500 });
+    return new Response("Ollama недоступна или запрос отменён", { status: 500 });
   }
 }
