@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { AutoSizeTextarea } from "@/components/AutoSizeTextarea";
 
 type Message = { id: number; role: "user" | "ai"; text: string };
@@ -18,6 +18,7 @@ type AgentItem = {
   role: string;
   icon: string;
   active: boolean;
+  systemPrompt: string;
 };
 
 const DOC_TOOLS = [
@@ -33,12 +34,60 @@ const DOC_TOOLS = [
 ];
 
 const INITIAL_AGENTS: AgentItem[] = [
-  { id: 1, name: "Агент-аналитик", role: "Договоры и сметы", icon: "🧠", active: true },
-  { id: 2, name: "Агент-сметчик", role: "Расчёт стоимости", icon: "📊", active: true },
-  { id: 3, name: "Агент-логист", role: "Поставки и сроки", icon: "🚚", active: true },
-  { id: 4, name: "Агент-проектировщик", role: "Чертежи и схемы", icon: "📐", active: false },
-  { id: 5, name: "Агент-ПТО", role: "Проверка объекта", icon: "🏗️", active: false },
-  { id: 6, name: "Агент-юрист", role: "Проверка документов", icon: "⚖️", active: false },
+  {
+    id: 1,
+    name: "Агент-аналитик",
+    role: "Договоры и сметы",
+    icon: "🧠",
+    active: true,
+    systemPrompt:
+      "Ты — Агент-аналитик в системе «Стройкомплект ИИ». Анализируешь договоры поставки, сметы и строительную документацию. Отвечай по делу, структурированно, на русском языке.",
+  },
+  {
+    id: 2,
+    name: "Агент-сметчик",
+    role: "Расчёт стоимости",
+    icon: "📊",
+    active: true,
+    systemPrompt:
+      "Ты — Агент-сметчик в системе «Стройкомплект ИИ». Помогаешь считать объёмы и стоимость материалов, проверять сметы. Отвечай на русском языке, с цифрами и пояснениями.",
+  },
+  {
+    id: 3,
+    name: "Агент-логист",
+    role: "Поставки и сроки",
+    icon: "🚚",
+    active: true,
+    systemPrompt:
+      "Ты — Агент-логист в системе «Стройкомплект ИИ». Отвечаешь за поставки стройматериалов, графики и сроки. Давай практичные советы на русском языке.",
+  },
+  {
+    id: 4,
+    name: "Агент-проектировщик",
+    role: "Чертежи и схемы",
+    icon: "📐",
+    active: false,
+    systemPrompt:
+      "Ты — Агент-проектировщик в системе «Стройкомплект ИИ». Помогаешь разбираться в чертежах, схемах и технических решениях на русском языке.",
+  },
+  {
+    id: 5,
+    name: "Агент-ПТО",
+    role: "Проверка объекта",
+    icon: "🏗️",
+    active: false,
+    systemPrompt:
+      "Ты — Агент-ПТО в системе «Стройкомплект ИИ». Проверяешь исполнительную документацию, акты и качество работ на объекте. Отвечай на русском языке.",
+  },
+  {
+    id: 6,
+    name: "Агент-юрист",
+    role: "Проверка документов",
+    icon: "⚖️",
+    active: false,
+    systemPrompt:
+      "Ты — Агент-юрист в системе «Стройкомплект ИИ». Проверяешь договоры, претензии и правовые риски в строительной сфере на русском языке.",
+  },
 ];
 
 export default function Home() {
@@ -78,9 +127,16 @@ export default function Home() {
   const [isTyping, setIsTyping] = useState(false);
   const [activeDocToolId, setActiveDocToolId] = useState<number | null>(null);
 
+  // Агенты
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [agents, setAgents] = useState<AgentItem[]>(INITIAL_AGENTS);
   const [selectedAgentId, setSelectedAgentId] = useState<number | null>(null);
+
+  // Ollama / модели
+  const [models, setModels] = useState<string[]>([]);
+  const [ollamaOnline, setOllamaOnline] = useState<boolean>(false);
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const msgIdCounter = useRef(10);
@@ -89,7 +145,30 @@ export default function Home() {
   const activeAgentsCount = agents.filter((a) => a.active).length;
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
 
-  // Восстанавливаем тему из localStorage
+  const fetchModels = useCallback(async () => {
+    try {
+      const res = await fetch("/api/ollama/models");
+      const data = await res.json();
+      setOllamaOnline(Boolean(data.online));
+      const list: string[] = data.models || [];
+      setModels(list);
+      if (list.length > 0) {
+        setSelectedModel((prev) => {
+          if (prev && list.includes(prev)) return prev;
+          const qwen = list.find((m) => m.toLowerCase().includes("qwen"));
+          return qwen || list[0];
+        });
+      }
+    } catch {
+      setOllamaOnline(false);
+      setModels([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchModels();
+  }, [fetchModels]);
+
   useEffect(() => {
     const saved = localStorage.getItem("stroikomplekt-theme");
     if (saved === "light") setIsLightTheme(true);
@@ -107,9 +186,32 @@ export default function Home() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeChat?.messages, isTyping, activeChatId]);
 
-  const handleSend = () => {
+  const handleSend = async () => {
     const trimmed = input.trim();
     if (!trimmed || isTyping) return;
+
+    if (!selectedModel) {
+      const warnId = msgIdCounter.current++;
+      const targetChatId = activeChatId;
+      setChats((prev) =>
+        prev.map((chat) =>
+          chat.id === targetChatId
+            ? {
+                ...chat,
+                messages: [
+                  ...chat.messages,
+                  {
+                    id: warnId,
+                    role: "ai",
+                    text: "Модель Ollama не выбрана или не найдена. Проверь, что Ollama запущена и в ней скачана хотя бы одна модель (например, qwen2.5).",
+                  },
+                ],
+              }
+            : chat
+        )
+      );
+      return;
+    }
 
     const targetChatId = activeChatId;
     const userMsg: Message = {
@@ -117,6 +219,16 @@ export default function Home() {
       role: "user",
       text: trimmed,
     };
+    const aiMsgId = msgIdCounter.current++;
+
+    // История сообщений для Ollama
+    const historyMessages = [
+      ...activeChat.messages.map((m) => ({
+        role: m.role === "ai" ? "assistant" : "user",
+        content: m.text,
+      })),
+      { role: "user", content: trimmed },
+    ];
 
     setChats((prev) =>
       prev.map((chat) => {
@@ -128,7 +240,11 @@ export default function Home() {
         return {
           ...chat,
           title: nextTitle,
-          messages: [...chat.messages, userMsg],
+          messages: [
+            ...chat.messages,
+            userMsg,
+            { id: aiMsgId, role: "ai", text: "" },
+          ],
         };
       })
     );
@@ -136,25 +252,80 @@ export default function Home() {
     setInput("");
     setIsTyping(true);
 
-    setTimeout(() => {
-      const currentAgent = selectedAgent;
-      const aiMsg: Message = {
-        id: msgIdCounter.current++,
-        role: "ai",
-        text: currentAgent
-          ? `${currentAgent.name} на связи. Принял задачу: «${trimmed}». Готов предложить решение.`
-          : `Принял задачу: «${trimmed}». Готов предложить решение.`,
-      };
+    try {
+      const res = await fetch("/api/ollama/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: selectedModel,
+          messages: historyMessages,
+          systemPrompt: selectedAgent
+            ? selectedAgent.systemPrompt
+            : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке кратко и по делу.",
+        }),
+      });
 
+      if (!res.ok || !res.body) {
+        const errText = await res.text().catch(() => "Ошибка запроса к Ollama");
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === targetChatId
+              ? {
+                  ...chat,
+                  messages: chat.messages.map((m) =>
+                    m.id === aiMsgId ? { ...m, text: errText } : m
+                  ),
+                }
+              : chat
+          )
+        );
+        setIsTyping(false);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let accumulated = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        accumulated += chunk;
+
+        setChats((prev) =>
+          prev.map((chat) => {
+            if (chat.id !== targetChatId) return chat;
+            return {
+              ...chat,
+              messages: chat.messages.map((m) =>
+                m.id === aiMsgId ? { ...m, text: accumulated } : m
+              ),
+            };
+          })
+        );
+      }
+    } catch {
       setChats((prev) =>
         prev.map((chat) =>
           chat.id === targetChatId
-            ? { ...chat, messages: [...chat.messages, aiMsg] }
+            ? {
+                ...chat,
+                messages: chat.messages.map((m) =>
+                  m.id === aiMsgId
+                    ? {
+                        ...m,
+                        text: "Ошибка соединения с Ollama. Убедись, что она запущена на 127.0.0.1:11434.",
+                      }
+                    : m
+                ),
+              }
             : chat
         )
       );
+    } finally {
       setIsTyping(false);
-    }, 600);
+    }
   };
 
   const handleNewChat = () => {
@@ -281,15 +452,61 @@ export default function Home() {
       {/* ================= ЦЕНТР (ЧАТ) ================= */}
       <main className="center-area">
         <header className="chat-topbar">
-          <button className="topbar-select">
+          <button className="topbar-select" title="Источник ИИ">
             <span>Локальная сеть</span>
             <span>⌄</span>
           </button>
 
-          <button className="topbar-select">
-            <span>Qwen 3.7</span>
-            <span>⌄</span>
-          </button>
+          <div className="model-select-wrap">
+            <button
+              className="topbar-select"
+              onClick={() => setModelMenuOpen((v) => !v)}
+              title="Выбрать модель Ollama"
+            >
+              <span className="model-dot" style={{ opacity: ollamaOnline ? 1 : 0.35 }} />
+              <span>{selectedModel || "Модель Ollama"}</span>
+              <span>⌄</span>
+            </button>
+
+            {modelMenuOpen && (
+              <div className="model-dropdown">
+                <div className="model-dropdown-header">
+                  <span>Модели Ollama</span>
+                  <button
+                    className="model-refresh-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      fetchModels();
+                    }}
+                  >
+                    Обновить
+                  </button>
+                </div>
+
+                {models.length === 0 ? (
+                  <div className="model-empty">
+                    {ollamaOnline
+                      ? "Моделей нет. Скачай модель в терминале: ollama pull qwen2.5:7b"
+                      : "Ollama не отвечает на 127.0.0.1:11434. Запусти приложение Ollama."}
+                  </div>
+                ) : (
+                  models.map((m) => (
+                    <button
+                      key={m}
+                      className={`model-option ${m === selectedModel ? "active" : ""}`}
+                      onClick={() => {
+                        setSelectedModel(m);
+                        setModelMenuOpen(false);
+                      }}
+                    >
+                      <span>{m}</span>
+                      {m === selectedModel && <span>✓</span>}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
 
           {selectedAgent && (
             <div className="active-agent-badge">
@@ -315,9 +532,13 @@ export default function Home() {
           {activeChat.messages.map((msg) => (
             <div key={msg.id} className={`msg-bubble ${msg.role}`}>
               {msg.text}
+              {msg.role === "ai" && isTyping && msg.text === "" && "Думает..."}
+              {msg.role === "ai" &&
+                isTyping &&
+                msg.id === Math.max(...activeChat.messages.map((m) => m.id)) &&
+                msg.text !== "" && <span className="typing-cursor" />}
             </div>
           ))}
-          {isTyping && <div className="msg-bubble ai">Печатает...</div>}
           <div ref={messagesEndRef} />
         </section>
 
