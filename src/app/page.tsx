@@ -5,7 +5,14 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AutoSizeTextarea } from "@/components/AutoSizeTextarea";
 
-type Message = { id: number; role: "user" | "ai"; text: string };
+type MessageAttachment = { name: string; size: number };
+type Message = {
+  id: number;
+  role: "user" | "ai";
+  text: string;
+  thinking?: string;
+  attachments?: MessageAttachment[];
+};
 
 type ChatThread = {
   id: number;
@@ -23,18 +30,25 @@ type AgentItem = {
   systemPrompt: string;
 };
 
-const STORAGE_KEY = "stroikomplekt_state_v1";
+type ParsedDoc = {
+  id: number;
+  name: string;
+  size: number;
+  text: string;
+};
+
+const STORAGE_KEY = "stroikomplekt_state_v2";
 
 const DOC_TOOLS = [
-  { id: 1, icon: "📄", label: "Шаблоны", prompt: "Подготовь шаблон документа: " },
-  { id: 2, icon: "✉️", label: "Письма", prompt: "Составь официальное письмо: " },
+  { id: 1, icon: "📄", label: "Шаблоны", prompt: "Подготовь шаблон документа по загруженному образцу: " },
+  { id: 2, icon: "✉️", label: "Письма", prompt: "Составь официальное письмо на основе документа: " },
   { id: 3, icon: "⚙️", label: "Обработка", prompt: "Обработай документ и выдели ключевые пункты: " },
-  { id: 4, icon: "👁️", label: "Распознавание", prompt: "Распознай текст из скана/PDF и структурируй: " },
-  { id: 5, icon: "📤", label: "Извлечение данных", prompt: "Извлеки реквизиты, суммы и сроки из документа: " },
-  { id: 6, icon: "📂", label: "Заполнение", prompt: "Заполни форму/бланк по данным: " },
-  { id: 7, icon: "🏷️", label: "Классификация", prompt: "Классифицируй документ по типу и отделу: " },
+  { id: 4, icon: "👁️", label: "Распознавание", prompt: "Распознай и структурируй содержимое документа: " },
+  { id: 5, icon: "📤", label: "Извлечение данных", prompt: "Извлеки реквизиты, суммы, сроки и обязательства из документа: " },
+  { id: 6, icon: "📂", label: "Заполнение", prompt: "Заполни форму/бланк на основе данных из документа: " },
+  { id: 7, icon: "🏷️", label: "Классификация", prompt: "Классифицируй документ по типу, отделу и уровню важности: " },
   { id: 8, icon: "📝", label: "Упрощение", prompt: "Упрости текст документа для понятного изложения: " },
-  { id: 9, icon: "🔄", label: "Преобразование", prompt: "Преобразуй документ в таблицу/JSON: " },
+  { id: 9, icon: "🔄", label: "Преобразование", prompt: "Преобразуй документ в структурированную таблицу или JSON: " },
 ];
 
 const INITIAL_AGENTS: AgentItem[] = [
@@ -103,7 +117,7 @@ const DEFAULT_CHATS: ChatThread[] = [
       {
         id: 1,
         role: "ai",
-        text: "Привет, Андрей! Я готов работать. Задай любой вопрос или опиши задачу.",
+        text: "Привет, Андрей! Я готов работать. Задай любой вопрос, опиши задачу или перетащи документ прямо в чат.",
       },
     ],
   },
@@ -121,6 +135,12 @@ const DEFAULT_CHATS: ChatThread[] = [
   },
 ];
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
 export default function Home() {
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [isLightTheme, setIsLightTheme] = useState(false);
@@ -133,6 +153,7 @@ export default function Home() {
   const [isTyping, setIsTyping] = useState(false);
   const [activeDocToolId, setActiveDocToolId] = useState<number | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
+  const [enableThinking, setEnableThinking] = useState<boolean>(true);
 
   // Агенты
   const [agentsOpen, setAgentsOpen] = useState(false);
@@ -145,8 +166,16 @@ export default function Home() {
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
 
+  // Документы
+  const [attachedFiles, setAttachedFiles] = useState<ParsedDoc[]>([]);
+  const [isProcessingFiles, setIsProcessingFiles] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const msgIdCounter = useRef<number>(Date.now());
+  const docIdCounter = useRef<number>(Date.now());
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? chats[0];
@@ -178,9 +207,10 @@ export default function Home() {
     }
   }, []);
 
+  // Загрузка из localStorage
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("stroikomplekt_state_v1");
       if (raw) {
         const saved = JSON.parse(raw);
         if (Array.isArray(saved.chats) && saved.chats.length > 0) {
@@ -194,19 +224,18 @@ export default function Home() {
           msgIdCounter.current = Math.max(Date.now(), maxMsgId + 1);
         }
         if (typeof saved.isLightTheme === "boolean") setIsLightTheme(saved.isLightTheme);
+        if (typeof saved.enableThinking === "boolean") setEnableThinking(saved.enableThinking);
         if (typeof saved.selectedModel === "string") setSelectedModel(saved.selectedModel);
         if (Array.isArray(saved.agents) && saved.agents.length > 0) setAgents(saved.agents);
         if (saved.selectedAgentId === null || typeof saved.selectedAgentId === "number") {
           setSelectedAgentId(saved.selectedAgentId);
         }
-      } else {
-        const savedTheme = localStorage.getItem("stroikomplekt-theme");
-        if (savedTheme === "light") setIsLightTheme(true);
       }
     } catch {}
     setHydrated(true);
   }, []);
 
+  // Сохранение в localStorage
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -216,21 +245,18 @@ export default function Home() {
           chats,
           activeChatId,
           isLightTheme,
+          enableThinking,
           selectedModel,
           agents,
           selectedAgentId,
         })
       );
     } catch {}
-  }, [hydrated, chats, activeChatId, isLightTheme, selectedModel, agents, selectedAgentId]);
+  }, [hydrated, chats, activeChatId, isLightTheme, enableThinking, selectedModel, agents, selectedAgentId]);
 
   useEffect(() => {
     fetchModels();
   }, [fetchModels]);
-
-  const toggleTheme = () => {
-    setIsLightTheme((prev) => !prev);
-  };
 
   useEffect(() => {
     if (!hydrated) return;
@@ -238,6 +264,44 @@ export default function Home() {
     if (!el) return;
     el.scrollIntoView({ behavior: isTyping ? "auto" : "smooth" });
   }, [activeChat?.messages, isTyping, activeChatId, hydrated]);
+
+  // Обработка загруженных файлов
+  const handleFilesUpload = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setIsProcessingFiles(true);
+    setFileError(null);
+
+    for (const file of files) {
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        const res = await fetch("/api/documents/parse", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setFileError(data.error || `Не удалось прочитать ${file.name}`);
+          continue;
+        }
+        setAttachedFiles((prev) => [
+          ...prev,
+          {
+            id: docIdCounter.current++,
+            name: data.name || file.name,
+            size: data.size ?? file.size,
+            text: data.text || "",
+          },
+        ]);
+      } catch {
+        setFileError(`Ошибка загрузки файла ${file.name}`);
+      }
+    }
+
+    setIsProcessingFiles(false);
+  };
 
   const handleStop = () => {
     abortControllerRef.current?.abort();
@@ -247,7 +311,8 @@ export default function Home() {
 
   const handleSend = async () => {
     const trimmed = input.trim();
-    if (!trimmed || isTyping) return;
+    if (!trimmed && attachedFiles.length === 0) return;
+    if (isTyping) return;
 
     if (!selectedModel) {
       const warnId = msgIdCounter.current++;
@@ -262,7 +327,7 @@ export default function Home() {
                   {
                     id: warnId,
                     role: "ai",
-                    text: "Модель Ollama не выбрана или не найдена. Проверь, что Ollama запущена и в ней скачана хотя бы одна модель.",
+                    text: "Модель Ollama не выбрана или не найдена. Проверь, что Ollama запущена.",
                   },
                 ],
               }
@@ -273,19 +338,52 @@ export default function Home() {
     }
 
     const targetChatId = activeChatId;
+    const displayText = trimmed || "Проанализируй прикреплённый документ.";
+
+    // Формируем контекст из документов (ограничим ~30 000 символов)
+    let docContext = "";
+    if (attachedFiles.length > 0) {
+      const MAX_CHARS = 30000;
+      let remaining = MAX_CHARS;
+      const parts: string[] = [];
+      for (const f of attachedFiles) {
+        if (remaining <= 0) break;
+        const chunk = f.text.slice(0, remaining);
+        parts.push(
+          `--- Документ: ${f.name} (${formatBytes(f.size)}) ---\n${chunk}${
+            f.text.length > chunk.length ? "\n...[текст обрезан]" : ""
+          }`
+        );
+        remaining -= chunk.length;
+      }
+      docContext = parts.join("\n\n");
+    }
+
+    const fullUserPromptForAI = docContext
+      ? `Прикреплённые документы:\n\n${docContext}\n\nЗапрос пользователя:\n${displayText}`
+      : displayText;
+
+    const userAttachments: MessageAttachment[] | undefined =
+      attachedFiles.length > 0
+        ? attachedFiles.map((f) => ({ name: f.name, size: f.size }))
+        : undefined;
+
     const userMsg: Message = {
       id: msgIdCounter.current++,
       role: "user",
-      text: trimmed,
+      text: displayText,
+      attachments: userAttachments,
     };
     const aiMsgId = msgIdCounter.current++;
 
     const historyMessages = [
-      ...activeChat.messages.map((m) => ({
-        role: m.role === "ai" ? "assistant" : "user",
-        content: m.text,
-      })),
-      { role: "user", content: trimmed },
+      ...activeChat.messages
+        .filter((m) => m.text && m.text.trim().length > 0)
+        .map((m) => ({
+          role: m.role === "ai" ? "assistant" : "user",
+          content: m.text,
+        })),
+      { role: "user", content: fullUserPromptForAI },
     ];
 
     setChats((prev) =>
@@ -293,22 +391,29 @@ export default function Home() {
         if (chat.id !== targetChatId) return chat;
         const nextTitle =
           chat.title === "Новый чат" || isEmptyChat(chat)
-            ? trimmed.slice(0, 28) + (trimmed.length > 28 ? "…" : "")
+            ? displayText.slice(0, 28) + (displayText.length > 28 ? "…" : "")
             : chat.title;
         return {
           ...chat,
           title: nextTitle,
-          messages: [...chat.messages, userMsg, { id: aiMsgId, role: "ai", text: "" }],
+          messages: [
+            ...chat.messages,
+            userMsg,
+            { id: aiMsgId, role: "ai", text: "", thinking: "" },
+          ],
         };
       })
     );
 
     setInput("");
+    setAttachedFiles([]);
+    setFileError(null);
     setIsTyping(true);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    let accumulated = "";
+    let accText = "";
+    let accThinking = "";
 
     try {
       const res = await fetch("/api/ollama/chat", {
@@ -320,6 +425,7 @@ export default function Home() {
           systemPrompt: selectedAgent
             ? selectedAgent.systemPrompt
             : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке кратко, по делу и с использованием Markdown, где это уместно.",
+          think: enableThinking,
         }),
         signal: controller.signal,
       });
@@ -343,12 +449,28 @@ export default function Home() {
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
+      let buf = "";
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        accumulated += chunk;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const evt = JSON.parse(line);
+            if (evt.type === "thinking") {
+              accThinking += evt.text;
+            } else if (evt.type === "content") {
+              accText += evt.text;
+            } else if (evt.type === "error") {
+              accText += `\nОшибка: ${evt.message}`;
+            }
+          } catch {}
+        }
 
         setChats((prev) =>
           prev.map((chat) => {
@@ -356,7 +478,9 @@ export default function Home() {
             return {
               ...chat,
               messages: chat.messages.map((m) =>
-                m.id === aiMsgId ? { ...m, text: accumulated } : m
+                m.id === aiMsgId
+                  ? { ...m, text: accText, thinking: accThinking }
+                  : m
               ),
             };
           })
@@ -366,8 +490,8 @@ export default function Home() {
       const isAbort =
         (err as { name?: string })?.name === "AbortError" || controller.signal.aborted;
       if (isAbort) {
-        if (!accumulated) {
-          accumulated = "Генерация остановлена.";
+        if (!accText && !accThinking) {
+          accText = "Генерация остановлена.";
         }
         setChats((prev) =>
           prev.map((chat) =>
@@ -375,7 +499,9 @@ export default function Home() {
               ? {
                   ...chat,
                   messages: chat.messages.map((m) =>
-                    m.id === aiMsgId ? { ...m, text: accumulated } : m
+                    m.id === aiMsgId
+                      ? { ...m, text: accText, thinking: accThinking }
+                      : m
                   ),
                 }
               : chat
@@ -430,7 +556,7 @@ export default function Home() {
         {
           id: msgIdCounter.current++,
           role: "ai",
-          text: "Привет, Андрей! Я готов работать. Задай любой вопрос или опиши задачу.",
+          text: "Привет, Андрей! Я готов работать. Задай любой вопрос, опиши задачу или перетащи документ прямо в чат.",
         },
       ],
     };
@@ -480,6 +606,45 @@ export default function Home() {
     }, 1500);
   };
 
+  const handleDownloadMessage = (msg: Message) => {
+    const parts: string[] = [];
+    if (msg.thinking) {
+      parts.push(`> **Ход размышлений:**\n>\n${msg.thinking.split("\n").map((l) => `> ${l}`).join("\n")}\n`);
+    }
+    parts.push(msg.text || "");
+    const blob = new Blob([parts.join("\n\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const base = (activeChat.title || "response").replace(/[^\wа-яА-ЯёЁ-]+/g, "_").slice(0, 30);
+    a.href = url;
+    a.download = `${base || "stroikomplekt"}-${msg.id}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportChat = () => {
+    const lines: string[] = [`# ${activeChat.title}`, ""];
+    for (const m of activeChat.messages) {
+      if (!m.text && !m.thinking) continue;
+      lines.push(m.role === "user" ? "## Вы" : "## Стройкомплект ИИ");
+      if (m.attachments?.length) {
+        lines.push(`**Вложения:** ${m.attachments.map((a) => `\`${a.name}\``).join(", ")}`, "");
+      }
+      if (m.thinking) {
+        lines.push("<details>", "<summary>Ход размышлений</summary>", "", m.thinking, "", "</details>", "");
+      }
+      lines.push(m.text, "");
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const base = (activeChat.title || "chat").replace(/[^\wа-яА-ЯёЁ-]+/g, "_").slice(0, 30);
+    a.href = url;
+    a.download = `${base || "stroikomplekt-chat"}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleDeleteMessage = (msgId: number) => {
     const chatId = activeChatId;
     const msg = activeChat.messages.find((m) => m.id === msgId);
@@ -510,8 +675,9 @@ export default function Home() {
   const handleDocToolClick = (toolId: number, prompt: string) => {
     setActiveDocToolId(toolId);
     setInput((prev) => (prev.trim() ? `${prompt}${prev.trim()}` : prompt));
-    const el = document.getElementById("composer-textarea") as HTMLTextAreaElement | null;
-    el?.focus();
+    if (attachedFiles.length === 0) {
+      fileInputRef.current?.click();
+    }
     setTimeout(() => {
       setActiveDocToolId((curr) => (curr === toolId ? null : curr));
     }, 1200);
@@ -528,6 +694,20 @@ export default function Home() {
 
   return (
     <div className={`app-layout ${isLightTheme ? "light-theme" : ""}`}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".txt,.md,.csv,.json,.log,.pdf,.docx,.xml,.html,.js,.ts,.tsx,.py,.sql"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            handleFilesUpload(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
+
       {/* ЛЕВАЯ ПАНЕЛЬ */}
       <aside className={`left-sidebar ${leftCollapsed ? "collapsed" : ""}`}>
         <button
@@ -614,7 +794,27 @@ export default function Home() {
       </aside>
 
       {/* ЦЕНТР (ЧАТ) */}
-      <main className="center-area">
+      <main
+        className="center-area"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setIsDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragging(false);
+          if (e.dataTransfer.files?.length) {
+            handleFilesUpload(e.dataTransfer.files);
+          }
+        }}
+      >
+        {isDragging && (
+          <div className="drop-overlay">Отпустите файл, чтобы прикрепить документ (PDF, DOCX, TXT, MD, CSV)</div>
+        )}
+
         <header className="chat-topbar">
           <button className="topbar-select" title="Источник ИИ">
             <span>Локальная сеть</span>
@@ -650,7 +850,7 @@ export default function Home() {
                 {models.length === 0 ? (
                   <div className="model-empty">
                     {ollamaOnline
-                      ? "Моделей нет. Скачай модель в терминале: ollama pull qwen2.5:7b"
+                      ? "Моделей нет. Скачай модель: ollama pull qwen3:14b"
                       : "Ollama не отвечает на localhost:11434. Запусти приложение Ollama."}
                   </div>
                 ) : (
@@ -672,6 +872,18 @@ export default function Home() {
             )}
           </div>
 
+          <div className="think-toggle-wrap" title="Показывать ход размышлений (для Qwen3)">
+            <span>🧠 Размышления</span>
+            <div
+              className={`theme-switch ${enableThinking ? "on" : ""}`}
+              onClick={() => setEnableThinking((v) => !v)}
+              role="switch"
+              aria-checked={enableThinking}
+            >
+              <div className="theme-knob" />
+            </div>
+          </div>
+
           {selectedAgent && (
             <div className="active-agent-badge">
               {selectedAgent.icon} {selectedAgent.name}
@@ -682,7 +894,7 @@ export default function Home() {
             <span>Тема</span>
             <div
               className={`theme-switch ${isLightTheme ? "on" : ""}`}
-              onClick={toggleTheme}
+              onClick={() => setIsLightTheme((v) => !v)}
               role="switch"
               aria-checked={isLightTheme}
               title="Переключить тему"
@@ -690,18 +902,52 @@ export default function Home() {
               <div className="theme-knob" />
             </div>
           </div>
+
+          <button className="topbar-export-btn" onClick={handleExportChat} title="Скачать весь чат в Markdown">
+            ⬇ Экспорт .md
+          </button>
         </header>
 
         <section className="messages-area">
           {activeChat.messages.map((msg) => (
             <div key={msg.id} className={`msg-row ${msg.role}`}>
+              {msg.role === "ai" &&
+                (msg.thinking || (isTyping && msg.id === lastAiMsgId)) && (
+                  <details
+                    className="thinking-box"
+                    open={isTyping && msg.id === lastAiMsgId && !msg.text}
+                  >
+                    <summary className="thinking-summary">
+                      <span>🧠 Ход размышлений</span>
+                      <span className="thinking-meta">
+                        {isTyping && msg.id === lastAiMsgId && !msg.text
+                          ? "думает…"
+                          : `${msg.thinking?.length || 0} симв.`}
+                      </span>
+                    </summary>
+                    <div className="thinking-content">
+                      {msg.thinking || "Модель обдумывает ответ..."}
+                    </div>
+                  </details>
+                )}
+
               <div className={`msg-bubble ${msg.role}`}>
+                {msg.attachments && msg.attachments.length > 0 && (
+                  <div className="msg-attachments-list">
+                    {msg.attachments.map((att, idx) => (
+                      <span key={idx} className="msg-attachment-pill">
+                        📄 {att.name} ({formatBytes(att.size)})
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 {msg.role === "ai" ? (
                   <>
                     {msg.text ? (
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
                     ) : isTyping && msg.id === lastAiMsgId ? (
-                      "Думает..."
+                      msg.thinking ? "Формирует ответ..." : "Думает..."
                     ) : null}
                     {isTyping && msg.id === lastAiMsgId && msg.text && (
                       <span className="typing-cursor" />
@@ -730,6 +976,17 @@ export default function Home() {
                     </>
                   )}
                 </button>
+
+                {msg.role === "ai" && (
+                  <button
+                    className="msg-action-btn"
+                    onClick={() => handleDownloadMessage(msg)}
+                    title="Скачать ответ в .md"
+                  >
+                    ⬇ .md
+                  </button>
+                )}
+
                 <button
                   className="msg-action-btn danger"
                   onClick={() => handleDeleteMessage(msg.id)}
@@ -747,8 +1004,31 @@ export default function Home() {
           <div ref={messagesEndRef} />
         </section>
 
+        {(attachedFiles.length > 0 || isProcessingFiles) && (
+          <div className="attachments-bar">
+            {attachedFiles.map((f) => (
+              <div key={f.id} className="attachment-chip">
+                <span>📄 {f.name} ({formatBytes(f.size)})</span>
+                <button
+                  onClick={() => setAttachedFiles((prev) => prev.filter((x) => x.id !== f.id))}
+                  title="Убрать файл"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            {isProcessingFiles && <div className="attachment-chip">⏳ Читаю файл...</div>}
+          </div>
+        )}
+
+        {fileError && <div className="file-error-banner">{fileError}</div>}
+
         <footer className="composer-bar">
-          <button className="plus-circle-btn" title="Прикрепить файл">
+          <button
+            className="plus-circle-btn"
+            onClick={() => fileInputRef.current?.click()}
+            title="Прикрепить документ (TXT, MD, PDF, DOCX, CSV, JSON)"
+          >
             +
           </button>
 
@@ -766,8 +1046,8 @@ export default function Home() {
               }}
               placeholder={
                 selectedAgent
-                  ? `Напишите сообщение для «${selectedAgent.name}»... (Enter — отправить)`
-                  : "Напишите сообщение... (Enter — отправить, Shift+Enter — новая строка)"
+                  ? `Напишите сообщение для «${selectedAgent.name}» или перетащите файл...`
+                  : "Напишите сообщение или перетащите документ (PDF, DOCX, TXT)..."
               }
             />
           </div>
@@ -801,7 +1081,7 @@ export default function Home() {
             </button>
           ) : (
             <button
-              className={`composer-action-btn send ${input.trim() ? "ready" : ""}`}
+              className={`composer-action-btn send ${input.trim() || attachedFiles.length > 0 ? "ready" : ""}`}
               onClick={handleSend}
               title="Отправить"
             >

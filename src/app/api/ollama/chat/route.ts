@@ -1,21 +1,46 @@
+
+async function callOllama(body: Record<string, unknown>, signal: AbortSignal) {
+  return fetch("http://localhost:11434/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
 export async function POST(req: Request) {
   try {
-    const { model, messages, systemPrompt } = await req.json();
+    const { model, messages, systemPrompt, think } = await req.json();
     if (!model) return new Response("Модель не выбрана", { status: 400 });
 
-    const body = systemPrompt
+    const ollamaMessages = systemPrompt
       ? [{ role: "system", content: systemPrompt }, ...messages]
       : messages;
 
-    const res = await fetch("http://localhost:11434/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: body, stream: true }),
-      signal: req.signal,
-    });
+    const baseBody: Record<string, unknown> = {
+      model,
+      messages: ollamaMessages,
+      stream: true,
+    };
+
+    let res = await callOllama(
+      think ? { ...baseBody, think: true } : baseBody,
+      req.signal
+    );
+
+    // Если модель не поддерживает think — повторяем без него
+    if (!res.ok && think) {
+      const errText = await res.text().catch(() => "");
+      if (res.status === 400 || errText.toLowerCase().includes("think")) {
+        res = await callOllama(baseBody, req.signal);
+      } else {
+        return new Response(errText, { status: 502 });
+      }
+    }
 
     if (!res.ok || !res.body) {
-      return new Response(await res.text(), { status: 502 });
+      const errText = await res.text().catch(() => "");
+      return new Response(errText || "Ошибка Ollama", { status: 502 });
     }
 
     const encoder = new TextEncoder();
@@ -38,8 +63,24 @@ export async function POST(req: Request) {
             for (const line of lines) {
               if (!line.trim()) continue;
               try {
-                const content = JSON.parse(line).message?.content;
-                if (content) controller.enqueue(encoder.encode(content));
+                const json = JSON.parse(line);
+                if (json.error) {
+                  controller.enqueue(
+                    encoder.encode(JSON.stringify({ type: "error", message: json.error }) + "\n")
+                  );
+                }
+                const thinking = json.message?.thinking;
+                const content = json.message?.content;
+                if (thinking) {
+                  controller.enqueue(
+                    encoder.encode(JSON.stringify({ type: "thinking", text: thinking }) + "\n")
+                  );
+                }
+                if (content) {
+                  controller.enqueue(
+                    encoder.encode(JSON.stringify({ type: "content", text: content }) + "\n")
+                  );
+                }
               } catch {}
             }
           }
@@ -53,9 +94,15 @@ export async function POST(req: Request) {
     });
 
     return new Response(stream, {
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache",
+      },
     });
-  } catch {
-    return new Response("Ollama недоступна или запрос отменён", { status: 500 });
+  } catch (err) {
+    if ((err as { name?: string })?.name === "AbortError") {
+      return new Response("Генерация остановлена", { status: 499 });
+    }
+    return new Response("Ollama недоступна на localhost:11434", { status: 500 });
   }
 }
