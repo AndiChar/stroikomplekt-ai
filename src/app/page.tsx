@@ -118,6 +118,22 @@ const INITIAL_AGENTS: AgentItem[] = [
     systemPrompt:
       "Ты — Агент-юрист в системе «Стройкомплект ИИ». Проверяешь договоры, претензии и правовые риски в строительной сфере на русском языке.",
   },
+      {
+    id: 7,
+    name: "Агент-История объекта",
+    role: "Поиск по шифру и статусам",
+    icon: "📁",
+    active: true,
+    systemPrompt:
+      "Ты — Агент-История объекта в системе «Стройкомплект ИИ». Ты выдаешь отчеты по объектам.\n" +
+      "ПРАВИЛА:\n" +
+      "1. Отвечай строго по фактам из переданного блока [ДАННЫЕ ИЗ БАЗЫ...]. Ничего не выдумывай.\n" +
+      "2. Если данные получены, ОБЯЗАТЕЛЬНО выводи в начале ответа Markdown-таблицу:\n" +
+      "| Этап | Отдел | Статус | Примечание |\n" +
+      "|---|---|---|---|\n" +
+      "3. После таблицы напиши краткий текстовый вывод: что готово, что в работе, чего не хватает для сдачи объекта.\n" +
+      "4. Если шифр не найден, напиши: «Объект не найден в базе. Проверьте шифр или добавьте данные».",
+  },
 ];
 
 const DEFAULT_CHATS: ChatThread[] = [
@@ -199,11 +215,18 @@ export default function Home() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const msgIdCounter = useRef<number>(Date.now());
-  const docIdCounter = useRef<number>(Date.now());
+  const msgIdCounter = useRef<number>(0);
+  const docIdCounter = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? chats[0];
+     // Инициализируем счетчики ID после загрузки в браузере (фикс ошибки Next.js 16 с Date.now())
+   useEffect(() => {
+     if (msgIdCounter.current === 0) {
+       msgIdCounter.current = Date.now();
+       docIdCounter.current = Date.now() + 1000;
+     }
+   }, []);
   const activeAgentsCount = agents.filter((a) => a.active).length;
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const lastMessage = activeChat?.messages[activeChat.messages.length - 1];
@@ -250,7 +273,11 @@ export default function Home() {
         if (typeof saved.isLightTheme === "boolean") setIsLightTheme(saved.isLightTheme);
         if (typeof saved.enableThinking === "boolean") setEnableThinking(saved.enableThinking);
         if (typeof saved.selectedModel === "string") setSelectedModel(saved.selectedModel);
-        if (Array.isArray(saved.agents) && saved.agents.length > 0) setAgents(saved.agents);
+        if (Array.isArray(saved.agents) && saved.agents.length > 0) {
+          const savedIds = new Set(saved.agents.map((a: AgentItem) => a.id));
+          const missing = INITIAL_AGENTS.filter((a) => !savedIds.has(a.id));
+          setAgents(missing.length > 0 ? [...saved.agents, ...missing] : saved.agents);
+        }
         if (saved.selectedAgentId === null || typeof saved.selectedAgentId === "number") {
           setSelectedAgentId(saved.selectedAgentId);
         }
@@ -559,9 +586,40 @@ export default function Home() {
       docContext = parts.join("\n\n");
     }
 
-    const fullUserPromptForAI = docContext
-      ? `Прикреплённые документы:\n\n${docContext}\n\nЗапрос пользователя:\n${displayText}`
-      : displayText;
+       // RAG для агента "История объекта" (id = 7)
+   let ragContext = "";
+   if (selectedAgentId === 7) {
+     const codeMatch = displayText.match(/\d+\.\d+\.\d+/);
+     if (codeMatch) {
+       try {
+         const res = await fetch(`/api/object-history?code=${codeMatch[0]}`);
+         const data = await res.json();
+         if (res.ok && data.object) {
+           ragContext = `
+   [ДАННЫЕ ИЗ БАЗЫ ПО ОБЪЕКТУ ${codeMatch[0]}]
+   Название: ${data.object.name}
+   Заказчик: ${data.object.customer}
+   События:
+   ${data.object.events.map((e: any) => `  - ${e.date} | ${e.type} | ${e.department} | статус: ${e.status} | ${e.description}`).join("\n")}
+   [/ДАННЫЕ]`;
+         } else {
+           ragContext = `\n[ОБЪЕКТ ${codeMatch[0]} НЕ НАЙДЕН В БАЗЕ]\n`;
+         }
+       } catch {
+         ragContext = `\n[ОШИБКА ПОЛУЧЕНИЯ ДАННЫХ ПО ОБЪЕКТУ ${codeMatch[0]}]\n`;
+       }
+     } else {
+       ragContext = `\n[ШИФР ОБЪЕКТА НЕ УКАЗАН. ПРИМЕР: 1234.3.2]\n`;
+     }
+   }
+
+   const fullUserPromptForAI = [
+     docContext ? `Прикреплённые документы:\n${docContext}` : "",
+     ragContext,
+     `Запрос пользователя:\n${displayText}`,
+   ]
+     .filter(Boolean)
+     .join("\n");
 
     const userAttachments: MessageAttachment[] | undefined =
       attachedFiles.length > 0
@@ -1125,10 +1183,19 @@ export default function Home() {
           </div>
 
           {selectedAgent && (
-            <div className="active-agent-badge">
-              {selectedAgent.icon} {selectedAgent.name}
-            </div>
-          )}
+  <div className="active-agent-badge">
+    <span className="active-agent-text">
+      {selectedAgent.icon} {selectedAgent.name}
+    </span>
+    <button
+      className="active-agent-close"
+      onClick={() => setSelectedAgentId(null)}
+      title="Отключить агента и вернуться к обычному чату"
+    >
+      ×
+    </button>
+  </div>
+)}
 
           <div className="theme-toggle-wrap">
             <span>Тема</span>
