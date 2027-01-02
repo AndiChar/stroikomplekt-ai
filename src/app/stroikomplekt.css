@@ -1427,3 +1427,23 @@ html, body {
   font-size: 11px;
   color: #f59e0b;
 }
+
+/* Бейдж и кнопка продолжения при обрезке по лимиту контекста */
+.limit-badge {
+  font-size: 11px;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 8px;
+  padding: 3px 8px;
+  margin-top: 4px;
+  align-self: flex-start;
+}
+.msg-action-btn.continue {
+  color: var(--green);
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.1);
+}
+.msg-action-btn.continue:hover {
+  background: rgba(52, 211, 153, 0.22);
+}

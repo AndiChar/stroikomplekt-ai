@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AutoSizeTextarea } from "@/components/AutoSizeTextarea";
 import { DocumentPackageModal } from "@/components/DocumentPackageModal";
+import rehypeHighlight from "rehype-highlight";
 
 type MessageAttachment = { name: string; size: number };
 type Message = {
@@ -13,6 +14,10 @@ type Message = {
   text: string;
   thinking?: string;
   attachments?: MessageAttachment[];
+  stoppedByLimit?: boolean;
+  doneReason?: string;
+  promptTokens?: number;
+  evalTokens?: number;
 };
 
 type ChatThread = {
@@ -351,6 +356,160 @@ export default function Home() {
     setIsTyping(false);
   };
 
+  const handleContinue = async (msg: Message) => {
+    if (!selectedModel || isTyping) return;
+    const targetChatId = activeChatId;
+    const prevText = msg.text || "";
+    const prevThinking = msg.thinking || "";
+
+    const historyMessages = [
+      ...activeChat.messages
+        .filter((m) => m.id !== msg.id && m.text && m.text.trim().length > 0)
+        .map((m) => ({
+          role: m.role === "ai" ? "assistant" : "user",
+          content: m.text,
+        })),
+      { role: "assistant", content: prevText },
+      {
+        role: "user",
+        content:
+          "Продолжи ответ ровно с того места, где ты остановился. Не повторяй уже написанное, начни сразу с продолжения фразы.",
+      },
+    ];
+
+    setIsTyping(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let accText = prevText;
+    let accThinking = prevThinking;
+
+    try {
+      const res = await fetch("/api/ollama/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: selectedModel,
+          messages: historyMessages,
+          systemPrompt: selectedAgent
+            ? selectedAgent.systemPrompt
+            : "Ты — Стройкомплект ИИ. Продолжай ответ с места остановки без повторов.",
+          think: enableThinking,
+          numCtx: 40960,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        setFileError("Ошибка при продолжении генерации");
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const evt = JSON.parse(line);
+            if (evt.type === "thinking") accThinking += evt.text;
+            else if (evt.type === "content") accText += evt.text;
+            else if (evt.type === "done") {
+              const isLimit = evt.reason === "length";
+              setChats((prev) =>
+                prev.map((chat) => {
+                  if (chat.id !== targetChatId) return chat;
+                  return {
+                    ...chat,
+                    messages: chat.messages.map((m) =>
+                      m.id === msg.id
+                        ? {
+                            ...m,
+                            text: accText,
+                            thinking: accThinking,
+                            stoppedByLimit: isLimit,
+                            promptTokens: evt.promptTokens,
+                            evalTokens: evt.evalTokens,
+                          }
+                        : m
+                    ),
+                  };
+                })
+              );
+            }
+          } catch {}
+        }
+
+        setChats((prev) =>
+          prev.map((chat) => {
+            if (chat.id !== targetChatId) return chat;
+            return {
+              ...chat,
+              messages: chat.messages.map((m) =>
+                m.id === msg.id ? { ...m, text: accText, thinking: accThinking } : m
+              ),
+            };
+          })
+        );
+      }
+    } catch {
+      // игнорируем отмену
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setIsTyping(false);
+      }
+      if (accText.trim().length > 0 && !doneReceived) {
+        setChats((prev) =>
+          prev.map((chat) => {
+            if (chat.id !== targetChatId) return chat;
+            return {
+              ...chat,
+              messages: chat.messages.map((m) =>
+                m.id === aiMsgId
+                  ? {
+                      ...m,
+                      stoppedByLimit: true,
+                      doneReason: "stream_closed",
+                      promptTokens,
+                      evalTokens,
+                    }
+                  : m
+              ),
+            };
+          })
+        );
+      } else if (doneReceived) {
+        setChats((prev) =>
+          prev.map((chat) => {
+            if (chat.id !== targetChatId) return chat;
+            return {
+              ...chat,
+              messages: chat.messages.map((m) =>
+                m.id === aiMsgId
+                  ? {
+                      ...m,
+                      stoppedByLimit: doneReason === "length",
+                      doneReason,
+                      promptTokens,
+                      evalTokens,
+                    }
+                  : m
+              ),
+            };
+          })
+        );
+      }
+    }
+  };
+
   const handleSend = async () => {
     const trimmed = input.trim();
     if (!trimmed && attachedFiles.length === 0) return;
@@ -384,7 +543,7 @@ export default function Home() {
 
     let docContext = "";
     if (attachedFiles.length > 0) {
-      const MAX_CHARS = 30000;
+      const MAX_CHARS = 140000;
       let remaining = MAX_CHARS;
       const parts: string[] = [];
       for (const f of attachedFiles) {
@@ -455,6 +614,10 @@ export default function Home() {
     abortControllerRef.current = controller;
     let accText = "";
     let accThinking = "";
+    let doneReceived = false;
+    let doneReason = "";
+    let promptTokens = 0;
+    let evalTokens = 0;
 
     try {
       const res = await fetch("/api/ollama/chat", {
@@ -465,8 +628,9 @@ export default function Home() {
           messages: historyMessages,
           systemPrompt: selectedAgent
             ? selectedAgent.systemPrompt
-            : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке кратко, по делу и с использованием Markdown. КРИТИЧЕСКОЕ ПРАВИЛО: если в прикреплённом документе/OCR есть пометки [неразборчиво], пустые поля или фраза «не распознан» — НЕ ПРИДУМЫВАЙ ФИО, адреса, номера и даты. Честно перечисли, какие поля прочитаны, а какие нет.",
+            : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке по делу и с использованием Markdown. Если пользователь прикрепил документ или код и просит проанализировать — дай подробный структурированный разбор: архитектура, найденные ошибки, узкие места, рекомендации по улучшению. Не ограничивайся кратким пересказом. КРИТИЧЕСКОЕ ПРАВИЛО: если в документе/OCR есть пометки [неразборчиво], пустые поля или «не распознан» — НЕ ПРИДУМЫВАЙ данные.",
           think: enableThinking,
+          numCtx: 40960,
         }),
         signal: controller.signal,
       });
@@ -509,6 +673,26 @@ export default function Home() {
               accText += evt.text;
             } else if (evt.type === "error") {
               accText += `\nОшибка: ${evt.message}`;
+            } else if (evt.type === "done") {
+              const isLimit = evt.reason === "length";
+              setChats((prev) =>
+                prev.map((chat) => {
+                  if (chat.id !== targetChatId) return chat;
+                  return {
+                    ...chat,
+                    messages: chat.messages.map((m) =>
+                      m.id === aiMsgId
+                        ? {
+                            ...m,
+                            stoppedByLimit: isLimit,
+                            promptTokens: evt.promptTokens,
+                            evalTokens: evt.evalTokens,
+                          }
+                        : m
+                    ),
+                  };
+                })
+              );
             }
           } catch {}
         }
@@ -541,7 +725,13 @@ export default function Home() {
                   ...chat,
                   messages: chat.messages.map((m) =>
                     m.id === aiMsgId
-                      ? { ...m, text: accText, thinking: accThinking }
+                      ? {
+                          ...m,
+                          text: accText,
+                          thinking: accThinking,
+                          stoppedByLimit: true,
+                          doneReason: m.doneReason || "aborted",
+                        }
                       : m
                   ),
                 }
@@ -995,7 +1185,12 @@ export default function Home() {
                 {msg.role === "ai" ? (
                   <>
                     {msg.text ? (
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        rehypePlugins={[rehypeHighlight]}
+                      >
+                        {msg.text}
+                      </ReactMarkdown>
                     ) : isTyping && msg.id === lastAiMsgId ? (
                       msg.thinking ? "Формирует ответ..." : "Думает..."
                     ) : null}
@@ -1008,6 +1203,11 @@ export default function Home() {
                 )}
               </div>
 
+              {msg.role === "ai" && msg.stoppedByLimit && (
+                <div className="limit-badge">
+                  ✂ Ответ обрезан по лимиту контекста (вход: {msg.promptTokens || "?"} ток., ответ: {msg.evalTokens || "?"} ток.)
+                </div>
+              )}
               <div className="msg-actions">
                 <button
                   className="msg-action-btn"
@@ -1034,6 +1234,16 @@ export default function Home() {
                     title="Скачать ответ в .md"
                   >
                     ⬇ .md
+                  </button>
+                )}
+
+                {msg.role === "ai" && msg.text && (
+                  <button
+                    className="msg-action-btn continue"
+                    onClick={() => handleContinue(msg)}
+                    title="Продолжить или дописать ответ"
+                  >
+                    ▶ Продолжить
                   </button>
                 )}
 

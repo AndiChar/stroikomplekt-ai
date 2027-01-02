@@ -1,4 +1,3 @@
-
 async function callOllama(body: Record<string, unknown>, signal: AbortSignal) {
   return fetch("http://localhost:11434/api/chat", {
     method: "POST",
@@ -10,7 +9,7 @@ async function callOllama(body: Record<string, unknown>, signal: AbortSignal) {
 
 export async function POST(req: Request) {
   try {
-    const { model, messages, systemPrompt, think } = await req.json();
+    const { model, messages, systemPrompt, think, numCtx } = await req.json();
     if (!model) return new Response("Модель не выбрана", { status: 400 });
 
     const ollamaMessages = systemPrompt
@@ -21,18 +20,27 @@ export async function POST(req: Request) {
       model,
       messages: ollamaMessages,
       stream: true,
+      options: {
+        num_ctx: typeof numCtx === "number" ? numCtx : 40960,
+        temperature: 0.3,
+      },
     };
+
+    const timeoutSignal = AbortSignal.timeout(600000); // 10 минут
+    const combinedSignal =
+      typeof AbortSignal.any === "function"
+        ? AbortSignal.any([req.signal, timeoutSignal])
+        : timeoutSignal;
 
     let res = await callOllama(
       think ? { ...baseBody, think: true } : baseBody,
-      req.signal
+      combinedSignal
     );
 
-    // Если модель не поддерживает think — повторяем без него
     if (!res.ok && think) {
       const errText = await res.text().catch(() => "");
       if (res.status === 400 || errText.toLowerCase().includes("think")) {
-        res = await callOllama(baseBody, req.signal);
+        res = await callOllama(baseBody, combinedSignal);
       } else {
         return new Response(errText, { status: 502 });
       }
@@ -81,6 +89,18 @@ export async function POST(req: Request) {
                     encoder.encode(JSON.stringify({ type: "content", text: content }) + "\n")
                   );
                 }
+                if (json.done === true) {
+                  controller.enqueue(
+                    encoder.encode(
+                      JSON.stringify({
+                        type: "done",
+                        reason: json.done_reason || "stop",
+                        promptTokens: json.prompt_eval_count || 0,
+                        evalTokens: json.eval_count || 0,
+                      }) + "\n"
+                    )
+                  );
+                }
               } catch {}
             }
           }
@@ -101,7 +121,7 @@ export async function POST(req: Request) {
     });
   } catch (err) {
     if ((err as { name?: string })?.name === "AbortError") {
-      return new Response("Генерация остановлена", { status: 499 });
+      return new Response("Генерация остановлена или истёк таймаут", { status: 499 });
     }
     return new Response("Ollama недоступна на localhost:11434", { status: 500 });
   }
