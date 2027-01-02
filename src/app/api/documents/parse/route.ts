@@ -66,9 +66,19 @@ function detectHeader(headers: string[]) {
   };
 }
 
+function decodeCsvBuffer(buffer: Buffer): string {
+  const utf8 = buffer.toString("utf8");
+  if (!utf8.includes("\uFFFD")) return utf8;
+  try {
+    return new TextDecoder("windows-1251").decode(buffer);
+  } catch {
+    return utf8;
+  }
+}
+
 function parseSpreadsheet(buffer: Buffer, isCsv: boolean) {
   const wb = isCsv
-    ? XLSX.read(buffer.toString("utf8"), { type: "string" })
+    ? XLSX.read(decodeCsvBuffer(buffer), { type: "string" })
     : XLSX.read(buffer, { type: "buffer" });
   const sheetName = wb.SheetNames[0];
   const ws = wb.Sheets[sheetName];

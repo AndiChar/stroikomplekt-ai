@@ -142,8 +142,7 @@ async function generateAtg(meta: ObjectMeta, items: Item[]): Promise<Buffer> {
 }
 
 async function generateLetter(meta: ObjectMeta, items: Item[]): Promise<Buffer> {
-  const totalQty = items.reduce((acc, it) => acc + it.qty, 0);
-  const doc = new Document({
+    const doc = new Document({
     sections: [
       {
         children: [
@@ -155,7 +154,7 @@ async function generateLetter(meta: ObjectMeta, items: Item[]): Promise<Buffer> 
           p(""),
           p("Уважаемые коллеги!"),
           p(`Сообщаем, что строительно-монтажные работы (СМР) по объекту «${meta.name}» (адрес: ${meta.address}) выполнены в полном объёме в соответствии с договором № ${meta.contractNumber} от ${meta.contractDate}.`, { align: "justify" }),
-          p(`Общее количество использованных позиций материалов: ${items.length} (суммарный объём: ${totalQty}). Техническая готовность объекта подтверждена Актом технической готовности № ${meta.actNumber}.`, { align: "justify" }),
+          p(`Общее количество использованных позиций материалов: ${items.length}. Техническая готовность объекта подтверждена Актом технической готовности № ${meta.actNumber}.`, { align: "justify" }),
           p("Приложение: Акт технической готовности объекта № " + meta.actNumber + " на ___ л.", { align: "justify" }),
           p(""),
           p(`Генеральный директор ${meta.contractor}`),
