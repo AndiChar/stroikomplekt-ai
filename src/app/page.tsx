@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AutoSizeTextarea } from "@/components/AutoSizeTextarea";
+import { DocumentPackageModal } from "@/components/DocumentPackageModal";
 
 type MessageAttachment = { name: string; size: number };
 type Message = {
@@ -35,6 +36,12 @@ type ParsedDoc = {
   name: string;
   size: number;
   text: string;
+  file?: File;
+  detectedFormat?: string;
+  parseMode?: string;
+  supported?: boolean;
+  warning?: string | null;
+  items?: Array<{ name: string; unit: string; qty: number; price: number; sum: number }>;
 };
 
 const STORAGE_KEY = "stroikomplekt_state_v2";
@@ -141,6 +148,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function Home() {
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [isLightTheme, setIsLightTheme] = useState(false);
@@ -171,6 +187,10 @@ export default function Home() {
   const [isProcessingFiles, setIsProcessingFiles] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  // Модалка пакета документов
+  const [pkgModalOpen, setPkgModalOpen] = useState(false);
+  const [pkgInitialFile, setPkgInitialFile] = useState<File | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -207,7 +227,6 @@ export default function Home() {
     }
   }, []);
 
-  // Загрузка из localStorage
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("stroikomplekt_state_v1");
@@ -235,7 +254,6 @@ export default function Home() {
     setHydrated(true);
   }, []);
 
-  // Сохранение в localStorage
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -265,7 +283,35 @@ export default function Home() {
     el.scrollIntoView({ behavior: isTyping ? "auto" : "smooth" });
   }, [activeChat?.messages, isTyping, activeChatId, hydrated]);
 
-  // Обработка загруженных файлов
+  const parseSingleFile = async (file: File, id: number, format = "auto"): Promise<ParsedDoc | null> => {
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("forceFormat", format);
+      const res = await fetch("/api/documents/parse", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setFileError(data.error || `Не удалось прочитать ${file.name}`);
+        return null;
+      }
+      return {
+        id,
+        name: data.name || file.name,
+        size: data.size ?? file.size,
+        text: data.text || "",
+        file,
+        detectedFormat: data.detectedFormat,
+        parseMode: data.parseMode,
+        supported: data.supported,
+        warning: data.warning,
+        items: data.items || [],
+      };
+    } catch {
+      setFileError(`Ошибка загрузки файла ${file.name}`);
+      return null;
+    }
+  };
+
   const handleFilesUpload = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
@@ -274,33 +320,29 @@ export default function Home() {
     setFileError(null);
 
     for (const file of files) {
-      try {
-        const fd = new FormData();
-        fd.append("file", file);
-        const res = await fetch("/api/documents/parse", {
-          method: "POST",
-          body: fd,
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          setFileError(data.error || `Не удалось прочитать ${file.name}`);
-          continue;
+      const id = docIdCounter.current++;
+      const doc = await parseSingleFile(file, id, "auto");
+      if (doc) {
+        setAttachedFiles((prev) => [...prev, doc]);
+        if (!doc.supported) {
+          setFileError(doc.warning || `Формат ${doc.detectedFormat || "unknown"} не поддерживается.`);
         }
-        setAttachedFiles((prev) => [
-          ...prev,
-          {
-            id: docIdCounter.current++,
-            name: data.name || file.name,
-            size: data.size ?? file.size,
-            text: data.text || "",
-          },
-        ]);
-      } catch {
-        setFileError(`Ошибка загрузки файла ${file.name}`);
       }
     }
 
     setIsProcessingFiles(false);
+  };
+
+  const handleReparseAttachment = async (docId: number, newFormat: string) => {
+    const target = attachedFiles.find((f) => f.id === docId);
+    if (!target?.file) return;
+    setIsProcessingFiles(true);
+    const updated = await parseSingleFile(target.file, docId, newFormat);
+    setIsProcessingFiles(false);
+    if (updated) {
+      setAttachedFiles((prev) => prev.map((f) => (f.id === docId ? updated : f)));
+      setFileError(updated.supported ? null : updated.warning || "Формат не поддерживается");
+    }
   };
 
   const handleStop = () => {
@@ -340,7 +382,6 @@ export default function Home() {
     const targetChatId = activeChatId;
     const displayText = trimmed || "Проанализируй прикреплённый документ.";
 
-    // Формируем контекст из документов (ограничим ~30 000 символов)
     let docContext = "";
     if (attachedFiles.length > 0) {
       const MAX_CHARS = 30000;
@@ -424,7 +465,7 @@ export default function Home() {
           messages: historyMessages,
           systemPrompt: selectedAgent
             ? selectedAgent.systemPrompt
-            : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке кратко, по делу и с использованием Markdown, где это уместно.",
+            : "Ты — Стройкомплект ИИ, умный ассистент для строительной компании. Отвечай на русском языке кратко, по делу и с использованием Markdown. КРИТИЧЕСКОЕ ПРАВИЛО: если в прикреплённом документе/OCR есть пометки [неразборчиво], пустые поля или фраза «не распознан» — НЕ ПРИДУМЫВАЙ ФИО, адреса, номера и даты. Честно перечисли, какие поля прочитаны, а какие нет.",
           think: enableThinking,
         }),
         signal: controller.signal,
@@ -698,7 +739,7 @@ export default function Home() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".txt,.md,.csv,.json,.log,.pdf,.docx,.xml,.html,.js,.ts,.tsx,.py,.sql"
+        accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,.xml,.html,.js,.ts,.tsx,.py,.sql,.png,.jpg,.jpeg,.webp,.bmp,.tiff"
         style={{ display: "none" }}
         onChange={(e) => {
           if (e.target.files?.length) {
@@ -773,6 +814,15 @@ export default function Home() {
 
           <div className="docs-section">
             <div className="section-label">РАБОТА С ДОКУМЕНТАМИ</div>
+            <button
+              className="doc-package-btn"
+              onClick={() => {
+                setPkgInitialFile(null);
+                setPkgModalOpen(true);
+              }}
+            >
+              📦 Пакет: АТГ + Письмо + Смета
+            </button>
             <ul className="docs-list">
               {DOC_TOOLS.map((tool) => (
                 <li
@@ -812,7 +862,7 @@ export default function Home() {
         }}
       >
         {isDragging && (
-          <div className="drop-overlay">Отпустите файл, чтобы прикрепить документ (PDF, DOCX, TXT, MD, CSV)</div>
+          <div className="drop-overlay">Отпустите файл, чтобы прикрепить документ (PDF, DOCX, XLSX, CSV, TXT)</div>
         )}
 
         <header className="chat-topbar">
@@ -1008,7 +1058,39 @@ export default function Home() {
           <div className="attachments-bar">
             {attachedFiles.map((f) => (
               <div key={f.id} className="attachment-chip">
-                <span>📄 {f.name} ({formatBytes(f.size)})</span>
+                <span>
+                  📄 {f.name} ({formatBytes(f.size)})
+                  {f.detectedFormat ? ` • ${f.detectedFormat}` : ""}
+                </span>
+                <select
+                  className="attachment-format-select"
+                  defaultValue="auto"
+                  onChange={(e) => handleReparseAttachment(f.id, e.target.value)}
+                  title="Сменить формат разбора"
+                >
+                  <option value="auto">Авто</option>
+                  <option value="xlsx">Таблица</option>
+                  <option value="csv">CSV</option>
+                  <option value="docx">Word</option>
+                  <option value="pdf">PDF</option>
+                  <option value="text">Текст</option>
+                </select>
+                {f.supported === false && <span className="attachment-warn">⚠ формат</span>}
+                {f.items && f.items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (f.file) {
+                        setPkgInitialFile(f.file);
+                        setPkgModalOpen(true);
+                      }
+                    }}
+                    title="Открыть в пакете документов"
+                    style={{ color: "var(--green)", fontSize: 11 }}
+                  >
+                    📦 В пакет
+                  </button>
+                )}
                 <button
                   onClick={() => setAttachedFiles((prev) => prev.filter((x) => x.id !== f.id))}
                   title="Убрать файл"
@@ -1027,7 +1109,7 @@ export default function Home() {
           <button
             className="plus-circle-btn"
             onClick={() => fileInputRef.current?.click()}
-            title="Прикрепить документ (TXT, MD, PDF, DOCX, CSV, JSON)"
+            title="Прикрепить документ (XLSX, CSV, PDF, DOCX, TXT)"
           >
             +
           </button>
@@ -1047,7 +1129,7 @@ export default function Home() {
               placeholder={
                 selectedAgent
                   ? `Напишите сообщение для «${selectedAgent.name}» или перетащите файл...`
-                  : "Напишите сообщение или перетащите документ (PDF, DOCX, TXT)..."
+                  : "Напишите сообщение или перетащите документ (XLSX, PDF, DOCX, CSV)..."
               }
             />
           </div>
@@ -1092,6 +1174,15 @@ export default function Home() {
           )}
         </footer>
       </main>
+
+      <DocumentPackageModal
+        open={pkgModalOpen}
+        initialFile={pkgInitialFile}
+        onClose={() => {
+          setPkgModalOpen(false);
+          setPkgInitialFile(null);
+        }}
+      />
 
       {/* ПРАВАЯ ПАНЕЛЬ */}
       <aside className="right-sidebar">
